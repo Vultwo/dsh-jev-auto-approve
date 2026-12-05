@@ -350,3 +350,46 @@ test('the review state carries the user message and the sandbox policy', async (
   assert.equal(reviewed.userMessage, 'Please install the plugin.');
   assert.equal(reviewed.sandboxPolicy, 'Current DSH file policy: workspace-write.');
 });
+
+test('the client registers the key page as a Settings section with an icon', async () => {
+  let definition;
+  globalThis.window = { __ModuleLoader__: { load: (value) => { definition = value; } } };
+  try {
+    await import(new URL('../client.js', import.meta.url));
+    assert.ok(definition, 'client.js registers with the module loader');
+    assert.equal(definition.id, 'dsh-jev-auto-approve');
+    const registrations = [];
+    const plugin = definition.factory(() => ({ createElement: () => null }));
+    const ctx = {
+      locale: { bind: () => (key) => key, register: () => () => {} },
+      effect: (fn) => fn(),
+      slots: {
+        inject: (_name, callback) => callback(),
+        register: (options, component) => {
+          registrations.push({ options, component });
+          return () => {};
+        },
+      },
+      remote: { credentials: {} },
+    };
+    plugin.apply(ctx);
+
+    const section = registrations.find((entry) => entry.options.name === 'settings.section');
+    assert.ok(section, 'a settings.section entry is registered');
+    assert.equal(section.options.id, 'jev-auto-approve');
+    assert.equal(section.options.order, 32);
+    assert.equal(typeof section.options.label, 'function');
+    assert.equal(section.options.locale, 'jevAutoApprove');
+
+    const icon = registrations.find((entry) => entry.options.name === 'settings.section.icon');
+    assert.ok(icon, 'the navigation glyph is registered for the same id');
+    assert.equal(icon.options.id, 'jev-auto-approve');
+
+    const row = registrations.find((entry) => entry.options.name === 'plugins.row.config');
+    assert.ok(row, 'the Plugins row keeps its configure page');
+    assert.equal(row.options.key, 'dsh-jev-auto-approve#jev-auto-approve');
+    assert.equal(row.component, section.component, 'both entry points render the same page');
+  } finally {
+    delete globalThis.window;
+  }
+});

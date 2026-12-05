@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
 
     const en = {
       summary: 'Review approval requests with TypeSafe Jev and auto-approve low-risk actions.',
+      nav: 'Jev auto-approve',
       title: 'TypeSafe Jev key',
       description: 'The key is stored in the DSH credential store, not in the profile file. It is used for every approval review and for the connection test.',
       apiKey: 'API key',
@@ -84,7 +85,9 @@ window.__ModuleLoader__.load({
         ...button,
         background: 'var(--dsw-alias-brand-primary)',
         borderColor: 'var(--dsw-alias-brand-primary)',
-        color: '#fff',
+        // The brand fill is near-white in the dark theme and near-black in the
+        // light one; label-primary-foreground is the paired readable text color.
+        color: 'var(--dsw-alias-label-primary-foreground)',
       },
       badge: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' },
       dot: (configured) => ({
@@ -106,6 +109,29 @@ window.__ModuleLoader__.load({
       notice: { color: 'var(--dsw-alias-state-success-primary)', fontSize: '12px' },
       last: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', wordBreak: 'break-word' },
     };
+
+    /** The plugin's artwork: a Jev head with an approved-check badge, in the package icon's palette. */
+    function Glyph({ size = 16 }) {
+      return h(
+        'svg',
+        { viewBox: '0 0 64 64', width: size, height: size, 'aria-hidden': true, focusable: 'false' },
+        h('rect', { x: 4, y: 4, width: 56, height: 56, rx: 14, fill: '#0f1c33' }),
+        h('line', { x1: 32, y1: 18.5, x2: 32, y2: 13.5, stroke: '#6fe0ff', strokeWidth: 2.6, strokeLinecap: 'round' }),
+        h('circle', { cx: 32, cy: 11.5, r: 3.1, fill: '#6fe0ff' }),
+        h('rect', { x: 15, y: 18.5, width: 34, height: 27.5, rx: 9, fill: '#eef4ff' }),
+        h('rect', { x: 23.5, y: 28, width: 6.2, height: 8.4, rx: 3.1, fill: '#0f1c33' }),
+        h('rect', { x: 34.3, y: 28, width: 6.2, height: 8.4, rx: 3.1, fill: '#0f1c33' }),
+        h('circle', { cx: 48, cy: 47, r: 9.6, fill: '#16c784', stroke: '#0f1c33', strokeWidth: 2.6 }),
+        h('path', {
+          d: 'M43.4 47.3l3.2 3.3 6-7',
+          fill: 'none',
+          stroke: '#ffffff',
+          strokeWidth: 2.9,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      );
+    }
 
     function FormPage(props) {
       const { t } = props;
@@ -314,37 +340,67 @@ window.__ModuleLoader__.load({
       return props.view === 'summary' ? props.t('summary') : h(FormPage, props);
     }
 
+    /** The Settings navigation entry and the Plugins row's configure page share this id. */
+    const SETTINGS_ID = 'jev-auto-approve';
+
     return {
       inject: ['slots', 'locale', 'remote', 'remote.credentials'],
       apply(ctx) {
         const t = ctx.locale.bind(NS);
         ctx.effect(() => ctx.locale.register(NS, { en }), 'jev-auto-approve: dictionaries');
+
+        /** Data and actions the page needs; every registration below hands it the same set. */
+        const pageInject = () => ({
+          readCredential: () => ctx.remote.credentials.describe([CREDENTIAL_REF]),
+          saveKey: (value) => ctx.remote.credentials.set(CREDENTIAL_REF, value),
+          clearKey: () => ctx.remote.credentials.unset(CREDENTIAL_REF),
+          testConnection: async () => {
+            const response = await fetch('/jev-auto/test', {
+              method: 'POST',
+              headers: { 'x-jev-auto': 'test' },
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+          },
+          loadStats: async () => {
+            const response = await fetch('/jev-auto/stats', {
+              headers: { accept: 'application/json' },
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+          },
+        });
+
+        // Settings → Jev auto-approve: the key page as its own Settings entry,
+        // next to the shipped sections, instead of only behind the Plugins row.
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.section',
+              id: SETTINGS_ID,
+              order: 32,
+              label: () => t('nav'),
+              locale: NS,
+              inject: pageInject,
+            },
+            Page,
+          ),
+        );
+
+        // The navigation glyph for that entry, drawn from the same artwork as icon.svg.
+        ctx.slots.inject('settings.section.icon', () =>
+          ctx.slots.register({ name: 'settings.section.icon', id: SETTINGS_ID, order: 32 }, Glyph),
+        );
+
+        // Plugins → Jev auto-approve → Configure keeps working: the same page
+        // stays reachable from the row the bundle declares.
         ctx.slots.inject('plugins.row.config', () =>
           ctx.slots.register(
             {
               name: 'plugins.row.config',
               key: 'dsh-jev-auto-approve#jev-auto-approve',
               locale: NS,
-              inject: () => ({
-                readCredential: () => ctx.remote.credentials.describe([CREDENTIAL_REF]),
-                saveKey: (value) => ctx.remote.credentials.set(CREDENTIAL_REF, value),
-                clearKey: () => ctx.remote.credentials.unset(CREDENTIAL_REF),
-                testConnection: async () => {
-                  const response = await fetch('/jev-auto/test', {
-                    method: 'POST',
-                    headers: { 'x-jev-auto': 'test' },
-                  });
-                  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                  return await response.json();
-                },
-                loadStats: async () => {
-                  const response = await fetch('/jev-auto/stats', {
-                    headers: { accept: 'application/json' },
-                  });
-                  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                  return await response.json();
-                },
-              }),
+              inject: pageInject,
             },
             Page,
           ),

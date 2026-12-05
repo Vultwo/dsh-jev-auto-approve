@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+- **The key page now lives in Settings.** The client registers a
+  `settings.section` entry (id `jev-auto-approve`, order 32, label
+  "Jev auto-approve"), so **Settings -> Jev auto-approve** opens the TypeSafe key
+  and usage page directly. Previously the page was only reachable through
+  **Plugins -> Jev auto-approve -> Configure**, because the client registered
+  `plugins.row.config` and no settings section.
+- Register `settings.section.icon` for that entry, so the Settings navigation
+  row carries the plugin's own artwork instead of the default settings glyph.
+- The Plugins row keeps its Configure control; both entry points render the
+  same page and share one set of data and actions.
+- **New icon.** Replace the checkmark on a blue square with a Jev head (antenna,
+  two eyes) and an approved-check badge. The same shapes are drawn inline for
+  the Settings navigation glyph.
+- Fix the **Save key** button's contrast: its text used a hardcoded white while
+  the brand fill is near-white in the dark theme, so the label was invisible.
+  It now uses the theme's paired `label-primary-foreground` token, which is
+  near-black in the dark theme and white in the light one.
+
 ## 0.3.0
 
 - **Fix: the user message was never sent to Jev.** The plugin read

@@ -40,7 +40,8 @@ Node 20.3+ APIs through DSH; it has no npm dependencies.
 
 ## Setup
 
-1. Open **Plugins -> Jev auto-approve -> Configure**.
+1. Open **Settings -> Jev auto-approve** (the same page is also behind
+   **Plugins -> Jev auto-approve -> Configure**).
 2. Paste the TypeSafe key into **API key** and click **Save key**.
 3. Click **Test connection**. A successful test prints the Jev model and
    latency.
