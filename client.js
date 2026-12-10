@@ -30,7 +30,7 @@ window.__ModuleLoader__.load({
       testOk: 'Connection OK',
       testFailed: 'Connection failed',
       stats: 'Usage',
-      sinceStart: 'Since this app started',
+      sinceStart: 'All time',
       calls: 'Reviews',
       autoApproved: 'Auto-approved',
       asked: 'Asked a human',
@@ -39,7 +39,7 @@ window.__ModuleLoader__.load({
       cost: 'Estimated cost',
       last: 'Last review',
       none: 'None',
-      statsHint: 'Counts include every review this plugin performed after the app started. Token and cost figures come from the Jev response.',
+      statsHint: 'Totals cover every review in the decision log and survive restarts. Token and cost figures come from the Jev response.',
       keyStatusUnavailable: 'Could not read the stored key status.',
       clearConfirm: 'Remove the stored TypeSafe key?',
     };

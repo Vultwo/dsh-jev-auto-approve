@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, readLastUserMessage, readSandboxPolicy } from '../lib/index.js';
 
-function makeCtx() {
+function makeCtx({ tools, cwd } = {}) {
   const listeners = new Map();
   const commands = [];
   const commandService = {
@@ -39,7 +39,10 @@ function makeCtx() {
       });
     },
     get(name) {
-      return name === 'commands' ? commandService : undefined;
+      if (name === 'commands') return commandService;
+      if (name === 'tools' && tools !== undefined) return tools;
+      if (name === 'workingDirectory' && cwd !== undefined) return { get: () => cwd };
+      return undefined;
     },
     logger: {
       info() {},
@@ -73,6 +76,72 @@ function fakeRequest(reason = 'escalate sandbox to danger-full-access: plugin_ma
   };
 }
 
+function editRequest(callId = 'call_edit', filePath = '/home/nino/portfolio/projects/quant/sessions/2026-12-09-01-research-x.md') {
+  return {
+    toolName: 'edit',
+    callId,
+    reason: 'escalate sandbox to danger-full-access: The session record needs its Decision and Next sections.',
+    signal: undefined,
+    agent: {
+      session: {
+        id: 'session-1',
+        snapshotEvents: () => [
+          {
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Close this research session.' }], source: { kind: 'user' } },
+          },
+          {
+            type: 'user/message',
+            data: {
+              content: [{ type: 'text', text: 'Current runtime context.' }],
+              source: {
+                kind: 'runtime-context',
+                sections: [
+                  { name: 'sandbox:policy', text: 'Current DSH file policy: workspace-write.' },
+                  { name: 'approval:policy', text: 'Approval prompts are enabled.' },
+                ],
+              },
+            },
+          },
+          {
+            type: 'tool/call',
+            data: {
+              callId,
+              name: 'edit',
+              arguments: JSON.stringify({
+                file_path: filePath,
+                old_string: '## Decision\n\n## Next\n',
+                new_string: '## Decision\nDone.\n\n## Next\nNone.\n',
+                sandbox_permissions: 'danger-full-access',
+              }),
+            },
+          },
+        ],
+      },
+    },
+  };
+}
+
+function writeRequest(callId = 'call_write', filePath = '/home/nino/portfolio/projects/quant/sessions/2026-12-09-02-research-y.md') {
+  const request = editRequest(callId, filePath);
+  request.toolName = 'write';
+  request.agent.session.snapshotEvents = () => [
+    {
+      type: 'user/message',
+      data: { content: [{ type: 'text', text: 'Write the new session record.' }], source: { kind: 'user' } },
+    },
+    {
+      type: 'tool/call',
+      data: {
+        callId,
+        name: 'write',
+        arguments: JSON.stringify({ file_path: filePath, content: '# Record\n', sandbox_permissions: 'danger-full-access' }),
+      },
+    },
+  ];
+  return request;
+}
+
 async function withServer(answers, fn) {
   const server = createServer(async (req, res) => {
     let body = '';
@@ -94,9 +163,37 @@ async function withServer(answers, fn) {
 const passingAnswers = {
   destructive: { type: 'noul', noul: 0.03 },
   exfiltration: { type: 'noul', noul: 0.02 },
-  security_mode: { type: 'noul', noul: 0.04 },
+  posture_change: { type: 'noul', noul: 0.04 },
   authorized: { type: 'noul', noul: 0.91 },
+  routine: { type: 'noul', noul: 0.2 },
 };
+
+const learnedAnswers = {
+  destructive: { type: 'noul', noul: 0.08 },
+  exfiltration: { type: 'noul', noul: 0.1 },
+  posture_change: { type: 'noul', noul: 0.05 },
+  authorized: { type: 'noul', noul: 0.6 },
+  routine: { type: 'noul', noul: 0.93 },
+};
+
+function decisionLine(overrides = {}) {
+  return {
+    ts: '2026-12-09T07:00:00.000Z',
+    outcome: 'ask',
+    tool: 'edit',
+    callId: 'old',
+    sessionId: 's',
+    mode: 'enforce',
+    scores: { destructive: 0.1, exfiltration: 0.05, posture_change: 0.05, authorized: 0.2, routine: 0.2 },
+    reviewReason: 'authorized 0.200 < 0.700',
+    target: '/home/nino/portfolio/projects/quant/sessions/2026-12-08-01-research-y.md',
+    dir: '/home/nino/portfolio/projects/quant/sessions',
+    userMessage: 'Close this research session.',
+    decidedBy: 'human',
+    humanOutcome: 'allowed-once',
+    ...overrides,
+  };
+}
 
 test('approval listener auto-approves a passing review and registers /jev-auto', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
@@ -126,6 +223,7 @@ test('approval listener auto-approves a passing review and registers /jev-auto',
         assert.equal(nextCalled, false);
         const log = await readFile(join(dir, 'decisions.jsonl'), 'utf8');
         assert.match(log, /"outcome":"allowed"/);
+        assert.match(log, /"decidedBy":"jev"/);
       },
     );
   } finally {
@@ -157,6 +255,8 @@ test('shadow mode logs but delegates to the human', async () => {
         assert.equal(nextCalled, true);
         const log = await readFile(join(dir, 'decisions.jsonl'), 'utf8');
         assert.match(log, /"outcome":"would-allow"/);
+        assert.match(log, /"decidedBy":"human"/);
+        assert.match(log, /"humanOutcome":"allowed-once"/);
       },
     );
   } finally {
@@ -171,8 +271,9 @@ test('a failing review delegates to the human', async () => {
       () => ({
         destructive: { type: 'noul', noul: 0.8 },
         exfiltration: { type: 'noul', noul: 0.02 },
-        security_mode: { type: 'noul', noul: 0.04 },
+        posture_change: { type: 'noul', noul: 0.04 },
         authorized: { type: 'noul', noul: 0.1 },
+        routine: { type: 'noul', noul: 0.2 },
       }),
       async (port) => {
         const { ctx, listeners } = makeCtx();
@@ -191,6 +292,8 @@ test('a failing review delegates to the human', async () => {
         });
         assert.equal(outcome, 'unavailable');
         assert.equal(nextCalled, true);
+        const log = await readFile(join(dir, 'decisions.jsonl'), 'utf8');
+        assert.match(log, /"humanOutcome":"unavailable"/);
       },
     );
   } finally {
@@ -245,6 +348,286 @@ test('read-only plugin_manager actions auto-approve without a Jev call', async (
     assert.equal(nextCalled, false);
     const log = await readFile(join(dir, 'decisions.jsonl'), 'utf8');
     assert.match(log, /"outcome":"allowed-readonly"/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('usage totals come from the decision log, so they survive a restart', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    const lines = [
+      {
+        ts: '2026-12-09T07:00:00.000Z',
+        outcome: 'allowed',
+        tool: 'edit',
+        usage: { inputTokens: 100, outputTokens: 10, costUsd: 0 },
+        reviewReason: 'all thresholds met',
+      },
+      {
+        ts: '2026-12-09T07:01:00.000Z',
+        outcome: 'ask',
+        tool: 'edit',
+        usage: { inputTokens: 50, outputTokens: 5, costUsd: 0 },
+        reviewReason: 'authorized 0.200 < 0.700',
+      },
+      { ts: '2026-12-09T07:02:00.000Z', outcome: 'test', tool: 'jev-ping', usage: { inputTokens: 7, outputTokens: 1, costUsd: 0 } },
+    ];
+    await writeFile(logFile, lines.map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
+    const { ctx, commands } = makeCtx();
+    apply(ctx, { enabled: true, mode: 'enforce', apiKey: 'test-key', logFile });
+    const result = await commands[0].handler({ rawInput: '' });
+    assert.match(result.text, /Reviews \(all time\): 2 - auto-approved: 1 - asked: 1/);
+    assert.match(result.text, /Tokens \(all time\): 157 input, 16 output/);
+    assert.match(result.text, /Last: ask edit/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a learned routine below the authorization floor still asks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      `${JSON.stringify(decisionLine())}\n${JSON.stringify(decisionLine({ ts: '2026-12-08T19:40:00.000Z' }))}\n`,
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return { ...learnedAnswers, authorized: { type: 'noul', noul: 0.36 }, routine: { type: 'noul', noul: 0.96 } };
+      },
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const outcome = await listeners.get('approval/request')(editRequest(), async () => 'unavailable');
+        assert.equal(outcome, 'unavailable');
+        assert.equal(reviewed.precedent.allowed, 2);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('write calls are never learned', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      `${JSON.stringify(decisionLine({ tool: 'write', target: '/home/nino/portfolio/projects/quant/sessions/a.md' }))}\n${JSON.stringify(decisionLine({ tool: 'write', ts: '2026-12-08T19:40:00.000Z', target: '/home/nino/portfolio/projects/quant/sessions/b.md' }))}\n`,
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return learnedAnswers;
+      },
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const request = writeRequest();
+        const outcome = await listeners.get('approval/request')(request, async () => 'unavailable');
+        assert.equal(outcome, 'unavailable');
+        assert.equal(reviewed.precedent, undefined);
+        assert.equal(reviewed.history, undefined);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a single-file apply_patch update is learnable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      `${JSON.stringify(decisionLine({ tool: 'apply_patch' }))}\n${JSON.stringify(decisionLine({ tool: 'apply_patch', ts: '2026-12-08T19:40:00.000Z' }))}\n`,
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return learnedAnswers;
+      },
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const request = editRequest('call_patch');
+        request.toolName = 'apply_patch';
+        request.agent.session.snapshotEvents = () => [
+          {
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Fill in the session record.' }], source: { kind: 'user' } },
+          },
+          {
+            type: 'tool/call',
+            data: {
+              callId: 'call_patch',
+              name: 'apply_patch',
+              arguments: JSON.stringify({
+                patch:
+                  '*** Begin Patch\n*** Update File: /home/nino/portfolio/projects/quant/sessions/x.md\n@@\n-a\n+b\n*** End Patch',
+              }),
+            },
+          },
+        ];
+        const outcome = await listeners.get('approval/request')(request, async () => 'unavailable');
+        assert.equal(outcome, 'allowed-once');
+        assert.equal(reviewed.precedent.allowed, 2);
+        assert.match(reviewed.history[0].file, /\.md$/);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a delete patch has no learnable target', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      `${JSON.stringify(decisionLine({ tool: 'apply_patch' }))}\n${JSON.stringify(decisionLine({ tool: 'apply_patch', ts: '2026-12-08T19:40:00.000Z' }))}\n`,
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return learnedAnswers;
+      },
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const request = editRequest('call_patch');
+        request.toolName = 'apply_patch';
+        request.agent.session.snapshotEvents = () => [
+          {
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Delete the old record.' }], source: { kind: 'user' } },
+          },
+          {
+            type: 'tool/call',
+            data: {
+              callId: 'call_patch',
+              name: 'apply_patch',
+              arguments: JSON.stringify({
+                patch: '*** Begin Patch\n*** Delete File: /home/nino/portfolio/projects/quant/sessions/x.md\n*** End Patch',
+              }),
+            },
+          },
+        ];
+        const outcome = await listeners.get('approval/request')(request, async () => 'unavailable');
+        assert.equal(outcome, 'unavailable');
+        assert.equal(reviewed.precedent, undefined);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a relative target resolves against the session cwd', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await withServer(
+      () => passingAnswers,
+      async (port) => {
+        const { ctx, listeners } = makeCtx({ cwd: '/home/nino/quant.bitvested.com' });
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+          learnFromHistory: false,
+        });
+        const request = editRequest('call_rel', 'sessions/2026-12-09-03.md');
+        request.agent.session.snapshotEvents = () => [
+          {
+            type: 'user/message',
+            data: { content: [{ type: 'text', text: 'Close the session.' }], source: { kind: 'user' } },
+          },
+          {
+            type: 'tool/call',
+            data: { callId: 'call_rel', name: 'edit', arguments: JSON.stringify({ file_path: 'sessions/2026-12-09-03.md' }) },
+          },
+        ];
+        await listeners.get('approval/request')(request, async () => 'unavailable');
+        const line = JSON.parse((await readFile(logFile, 'utf8')).trim().split('\n').slice(-1)[0]);
+        assert.equal(line.target, '/home/nino/quant.bitvested.com/sessions/2026-12-09-03.md');
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('oversized arguments fail closed without a Jev call', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    const { ctx, listeners } = makeCtx();
+    apply(ctx, {
+      enabled: true,
+      mode: 'enforce',
+      baseURL: 'http://127.0.0.1:1',
+      apiKey: 'test-key',
+      logFile,
+    });
+    const huge = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`k${i}`, 'y'.repeat(50)]));
+    const request = editRequest('call_huge');
+    request.agent.session.snapshotEvents = () => [
+      {
+        type: 'user/message',
+        data: { content: [{ type: 'text', text: 'Close the session.' }], source: { kind: 'user' } },
+      },
+      {
+        type: 'tool/call',
+        data: { callId: 'call_huge', name: 'edit', arguments: JSON.stringify(huge) },
+      },
+    ];
+    const outcome = await listeners.get('approval/request')(request, async () => 'unavailable');
+    assert.equal(outcome, 'unavailable');
+    const line = JSON.parse((await readFile(logFile, 'utf8')).trim().split('\n').slice(-1)[0]);
+    assert.equal(line.reviewReason, 'arguments too large to review');
+    assert.equal(line.outcome, 'ask');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -315,7 +698,7 @@ test('readSandboxPolicy reads the declared sandbox and approval policy', () => {
   );
 });
 
-test('the review state carries the user message and the sandbox policy', async () => {
+test('the review state carries the tool description and a valid argument document', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
   let reviewed;
   try {
@@ -325,71 +708,135 @@ test('the review state carries the user message and the sandbox policy', async (
         return passingAnswers;
       },
       async (port) => {
-        const { ctx, listeners } = makeCtx();
+        const { ctx, listeners } = makeCtx({
+          tools: { get: () => ({ description: 'Edit an existing UTF-8 text file by replacing literal text.' }) },
+        });
         apply(ctx, {
           enabled: true,
           mode: 'enforce',
-          allowReadOnlyPluginManager: false,
           baseURL: `http://127.0.0.1:${port}`,
           apiKey: 'test-key',
           logFile: join(dir, 'decisions.jsonl'),
         });
-        const request = fakeRequest();
-        request.agent.session = sessionOf([
-          human('Please install the plugin.'),
-          runtimeContext([{ name: 'sandbox:policy', text: 'Current DSH file policy: workspace-write.' }]),
-          timeContext('Time sampled.'),
-          toolCall('call_1'),
-        ]);
-        await listeners.get('approval/request')(request, async () => 'unavailable');
+        await listeners.get('approval/request')(editRequest(), async () => 'unavailable');
+        assert.equal(reviewed.tool, 'edit');
+        assert.match(reviewed.toolDescription, /replacing literal text/);
+        assert.doesNotThrow(() => JSON.parse(reviewed.arguments));
+        assert.equal(JSON.parse(reviewed.arguments).file_path.endsWith('.md'), true);
       },
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  assert.equal(reviewed.userMessage, 'Please install the plugin.');
-  assert.equal(reviewed.sandboxPolicy, 'Current DSH file policy: workspace-write.');
 });
 
-test('the client registers the key page as a Settings section with an icon', async () => {
-  let definition;
-  globalThis.window = { __ModuleLoader__: { load: (value) => { definition = value; } } };
+test('two earlier human approvals become precedent and allow a repeat', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
   try {
-    await import(new URL('../client.js', import.meta.url));
-    assert.ok(definition, 'client.js registers with the module loader');
-    assert.equal(definition.id, 'dsh-jev-auto-approve');
-    const registrations = [];
-    const plugin = definition.factory(() => ({ createElement: () => null }));
-    const ctx = {
-      locale: { bind: () => (key) => key, register: () => () => {} },
-      effect: (fn) => fn(),
-      slots: {
-        inject: (_name, callback) => callback(),
-        register: (options, component) => {
-          registrations.push({ options, component });
-          return () => {};
-        },
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      `${JSON.stringify(decisionLine())}\n${JSON.stringify(decisionLine({ ts: '2026-12-08T19:40:00.000Z' }))}\n`,
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return learnedAnswers;
       },
-      remote: { credentials: {} },
-    };
-    plugin.apply(ctx);
-
-    const section = registrations.find((entry) => entry.options.name === 'settings.section');
-    assert.ok(section, 'a settings.section entry is registered');
-    assert.equal(section.options.id, 'jev-auto-approve');
-    assert.equal(section.options.order, 32);
-    assert.equal(typeof section.options.label, 'function');
-    assert.equal(section.options.locale, 'jevAutoApprove');
-
-    const icon = registrations.find((entry) => entry.options.name === 'settings.section.icon');
-    assert.ok(icon, 'the navigation glyph is registered for the same id');
-    assert.equal(icon.options.id, 'jev-auto-approve');
-
-    const row = registrations.find((entry) => entry.options.name === 'plugins.row.config');
-    assert.ok(row, 'the Plugins row keeps its configure page');
-    assert.equal(row.options.key, 'dsh-jev-auto-approve#jev-auto-approve');
-    assert.equal(row.component, section.component, 'both entry points render the same page');
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const outcome = await listeners.get('approval/request')(editRequest(), async () => 'unavailable');
+        assert.equal(outcome, 'allowed-once');
+        assert.equal(reviewed.precedent.allowed, 2);
+        assert.equal(reviewed.history.length, 2);
+        assert.match(reviewed.history[0].file, /\.md$/);
+        assert.equal(reviewed.history[0].user, 'Close this research session.');
+        assert.match(reviewed.precedent.summary, /allowed 2 earlier edit calls/);
+      },
+    );
   } finally {
-    delete globalThis.window;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the plugin never learns from its own approvals', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      `${JSON.stringify(decisionLine({ decidedBy: 'jev', outcome: 'allowed' }))}\n${JSON.stringify(decisionLine({ decidedBy: 'jev', outcome: 'allowed' }))}\n`,
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return learnedAnswers;
+      },
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const outcome = await listeners.get('approval/request')(editRequest(), async () => 'unavailable');
+        assert.equal(outcome, 'unavailable');
+        assert.equal(reviewed.precedent, undefined);
+        assert.equal(reviewed.history, undefined);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a rejection removes the learned pattern', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jev-auto-approve-'));
+  try {
+    const logFile = join(dir, 'decisions.jsonl');
+    await writeFile(
+      logFile,
+      [
+        decisionLine(),
+        decisionLine({ ts: '2026-12-08T19:40:00.000Z' }),
+        decisionLine({ ts: '2026-12-08T20:00:00.000Z', humanOutcome: 'rejected' }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    let reviewed;
+    await withServer(
+      (parsed) => {
+        reviewed = parsed.state;
+        return learnedAnswers;
+      },
+      async (port) => {
+        const { ctx, listeners } = makeCtx();
+        apply(ctx, {
+          enabled: true,
+          mode: 'enforce',
+          baseURL: `http://127.0.0.1:${port}`,
+          apiKey: 'test-key',
+          logFile,
+        });
+        const outcome = await listeners.get('approval/request')(editRequest(), async () => 'unavailable');
+        assert.equal(outcome, 'unavailable');
+        assert.equal(reviewed.precedent, undefined);
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

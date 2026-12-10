@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.5.0
+
+- **Persistent usage analytics.** The Settings card and `/jev-auto` now aggregate
+  the decision log instead of in-memory counters, so reviews, auto-approved
+  calls, asked-a-human calls, tokens, cost and the last review survive a restart
+  and keep growing. The card is labelled **All time**; connection tests are
+  logged too, so their tokens are counted.
+- **Fix: nothing could ever be auto-approved.** Across 41 production reviews the
+  `authorized` score topped out at 0.63 against an 0.80 gate, so no combination
+  of the other gates could pass. Every one of those reviews was also a one-shot
+  `danger-full-access` escalation, which the old `security_mode` question read as
+  a permanent settings change and the old `destructive` question read as an
+  overwrite of existing data.
+- **Replace the question set with bounded judgements.** `security_mode` becomes
+  `posture_change` (permanent settings, plugins or credentials only; a one-shot
+  `sandbox_permissions` escalation is explicitly not one), and `destructive`
+  now separates "replaced a span of text" from "deleted or wholly replaced the
+  data". Both gain `criteria` for yes and no. `exfiltration` and `authorized`
+  are reworded to match.
+- **Learn from the approvals you give.** The human's answer to every review the
+  plugin delegated is written back to the decision log. Two human approvals of
+  the same tool on files in the same directory, with no rejection, become a
+  `precedent`; the state then carries a short summary and up to six entries, and
+  a new `routine` question can approve a repeat. The plugin never learns from
+  its own approvals, a rejection removes the pattern, and only `edit` and a
+  single-file `apply_patch` that adds or updates text are learned.
+- **Reframe the thresholds to Jev's calibrated bands:** vetoes at `<= 0.30`, and
+  `authorized` or `routine` at `>= 0.70`. `securityModeMax` is still accepted as
+  an alias for `postureChangeMax`.
+- **Send the tool's own description** in the state, so Jev reads what `edit` and
+  `bash` do instead of guessing from the name.
+- **Never show Jev a partial call.** The arguments are sent whole or not at
+  all; a document over the cap is not reviewed, so no field is silently
+  clipped.
+- Log the human outcome, `decidedBy`, target path and directory, which is what
+  makes learning possible on the next review.
+- **Tighten the learned path:** only `edit` and a single-file `apply_patch` that
+  adds or updates text are learned; `write`, deletions, moves and multi-file
+  patches are excluded. A `routine` approval now also needs
+  `authorized >= 0.50`, so a precedent cannot carry an unrelated call. The
+  `routine` question is only sent when a precedent exists.
+- **Fail closed when the call is too large to show.** If the arguments exceed
+  `maxArgumentChars` (default 6000), the plugin delegates to the human without a
+  Jev call.
+- Resolve relative tool paths against the session working directory, and read
+  the whole decision log for precedent so a rejection cannot age out of the
+  scan window.
+
 ## 0.4.0
 
 - **The key page now lives in Settings.** The client registers a
